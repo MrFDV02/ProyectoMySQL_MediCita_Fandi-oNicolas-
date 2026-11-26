@@ -68,7 +68,6 @@ ProyectoMySQL_MediCita_FandiñoNicolas/
 
 - MySQL **8.0** (probado con `8.0.46-0ubuntu0.24.04.5`).
 - Cliente de línea de comandos `mysql`.
-- Opcional: DBeaver CE ejecutado **dentro de WSL** (`/snap/bin/dbeaver-ce`) con `DISPLAY=:0` y `WAYLAND_DISPLAY=wayland-0`.
 - No se usó DBeaver nativo de Windows.
 
 > `01_ddl.sql` empieza con `DROP DATABASE IF EXISTS medicita_ips;`. Ejecutar el orden completo recrea la base desde cero.
