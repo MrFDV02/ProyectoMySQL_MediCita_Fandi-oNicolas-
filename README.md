@@ -17,8 +17,6 @@ Base de datos para el agendamiento, la atención clínica, el laboratorio y la f
 9. [Errores esperados y verificación](#9-errores-esperados-y-verificación)
 10. [Diagramas](#10-diagramas)
 11. [Ajustes finales del enunciado](#11-ajustes-finales-del-enunciado)
-12. [Control de versiones](#12-control-de-versiones)
-13. [Estado](#13-estado)
 
 ---
 
@@ -231,16 +229,4 @@ Los usuarios y roles quedan definidos en `08_dcl.sql`; las contraseñas de prueb
 - Este README documenta las reglas que la estructura no protege.
 - Se respetó el orden de ejecución de las fases 1–6 del enunciado.
 
----
 
-## 12. Control de versiones
-
-Repositorio: https://github.com/MrFDV02/ProyectoMySQL_MediCita_Fandi-oNicolas-
-
-El repo se creó vacío desde la web y los archivos se suben con **Add file → Upload files**. No se agregó `.gitignore` porque no se pidió; el log de verificación y el script generador del diagrama viven en `Temp`, fuera del proyecto.
-
----
-
-## 13. Estado
-
-**Listo para entrega**: DDL, datos, consultas, funciones, procedimientos, triggers, eventos, DCL, evidencia de errores y ambos diagramas.
