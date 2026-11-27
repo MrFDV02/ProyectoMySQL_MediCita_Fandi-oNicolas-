@@ -64,9 +64,8 @@ ProyectoMySQL_MediCita_FandiñoNicolas/
 
 ## 3. Requisitos
 
-- MySQL **8.0** (probado con `8.0.46-0ubuntu0.24.04.5`).
+- MySQL **8.0** o superior.
 - Cliente de línea de comandos `mysql`.
-- No se usó DBeaver nativo de Windows.
 
 > `01_ddl.sql` empieza con `DROP DATABASE IF EXISTS medicita_ips;`. Ejecutar el orden completo recrea la base desde cero.
 
@@ -100,10 +99,10 @@ mysql --force -u root -p < 08_dcl.sql
 
 Los scripts `02`, `04`, `05`, `06` y `08` contienen errores provocados, por eso se ejecutan con `--force` para que el script continúe después de cada error esperado.
 
-Desde WSL, si no estás parado en `sql/`, usa la ruta completa. Ejemplo:
+Si ejecutas desde otra carpeta, usa la ruta completa al script. Ejemplo:
 
 ```bash
-mysql --force -u root -p < /mnt/c/Users/nifi2/Documents/ProyectoMySQL_MediCita_FandiñoNicolas/sql/02_dml.sql
+mysql --force -u root -p < ruta/a/tu/carpeta/sql/02_dml.sql
 ```
 
 ---
