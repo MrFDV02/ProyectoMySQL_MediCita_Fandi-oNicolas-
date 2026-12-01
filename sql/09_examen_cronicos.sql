@@ -234,3 +234,70 @@ VALUES (1, 'HIPERTENSION', 1, '2026-11-30', 30, 'ACTIVA', NULL, NULL);
 -- ⚠️ ESPERADO: ERROR 3819 (HY000) Check constraint violated
 INSERT INTO program_goals (program, indicator, min_value, max_value, unit)
 VALUES ('HIPERTENSION', 'HBA1C', 10, 5, '%');
+
+/* ============================================================
+   3. DQL
+   ============================================================ */
+
+-- C1. ¿A quién hay que llamar en diciembre?
+-- Negocio: controles de diciembre de 2026 que siguen PROGRAMADO, con el teléfono principal para llamar.
+-- Técnica: JOIN de control, inscripción, paciente y médico; LEFT JOIN a patient_phones filtrando is_primary
+-- para que el control salga igual si el paciente no tiene teléfono principal; COALESCE deja el teléfono vacío.
+SELECT c.scheduled_date                       AS fecha_control,
+       CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+       COALESCE(ph.phone_number, '')          AS telefono_principal,
+       e.program                              AS programa,
+       c.control_type                         AS tipo_control,
+       CONCAT(d.first_name, ' ', d.last_name) AS medico_tratante
+FROM program_controls c
+JOIN program_enrollments e ON e.id = c.enrollment_id
+JOIN patients p            ON p.id = e.patient_id
+JOIN doctors d             ON d.id = e.doctor_id
+LEFT JOIN patient_phones ph ON ph.patient_id = p.id AND ph.is_primary = TRUE
+WHERE c.status = 'PROGRAMADO'
+  AND c.scheduled_date >= '2026-12-01'
+  AND c.scheduled_date <  '2027-01-01'
+ORDER BY c.scheduled_date, paciente;
+
+-- C2. ¿Qué mediciones de noviembre se salieron de la meta?
+-- Negocio: mediciones de controles realizados en noviembre de 2026 fuera de la meta de su programa.
+-- Técnica: JOIN a program_goals por programa e indicador (un indicador sin meta en ese programa no cruza, así que
+-- nunca cuenta como fuera de meta); fuera de meta = menor que el mínimo o mayor que el máximo, solo donde el límite
+-- existe (IS NOT NULL), con los límites incluidos en meta. El indicador es ENUM y ordenaría por su posición en el
+-- ENUM; el CAST a CHAR lo ordena alfabéticamente.
+SELECT DATE(c.performed_at)                   AS fecha,
+       CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+       e.program                              AS programa,
+       m.indicator                            AS indicador,
+       m.measured_value                       AS valor,
+       g.min_value                            AS meta_minima,
+       g.max_value                            AS meta_maxima
+FROM control_measurements m
+JOIN program_controls c    ON c.id = m.control_id
+JOIN program_enrollments e ON e.id = c.enrollment_id
+JOIN patients p            ON p.id = e.patient_id
+JOIN program_goals g       ON g.program = e.program AND g.indicator = m.indicator
+WHERE c.status = 'REALIZADO'
+  AND c.performed_at >= '2026-11-01'
+  AND c.performed_at <  '2026-12-01'
+  AND ((g.min_value IS NOT NULL AND m.measured_value < g.min_value)
+    OR (g.max_value IS NOT NULL AND m.measured_value > g.max_value))
+ORDER BY fecha, paciente, CAST(m.indicator AS CHAR);
+
+-- C3. ¿Qué médicos tratantes tienen pacientes que no cumplen sus controles?
+-- Negocio: por médico tratante, cumplimiento de los controles cuya fecha ya llegó (hasta el corte 2026-11-30, incluido),
+-- sin contar los cancelados.
+-- Técnica: agregación con GROUP BY; SUM sobre condiciones booleanas cuenta cada estado; no_realizados suma los
+-- INCUMPLIDO y los PROGRAMADO con fecha vencida (el filtro de fecha ya deja solo los vencidos); ROUND a 2 decimales.
+SELECT CONCAT(d.first_name, ' ', d.last_name)                        AS medico_tratante,
+       COUNT(*)                                                      AS controles_debidos,
+       SUM(c.status = 'REALIZADO')                                   AS realizados,
+       SUM(c.status IN ('INCUMPLIDO', 'PROGRAMADO'))                 AS no_realizados,
+       ROUND(100 * SUM(c.status = 'REALIZADO') / COUNT(*), 2)        AS porcentaje_cumplimiento
+FROM program_controls c
+JOIN program_enrollments e ON e.id = c.enrollment_id
+JOIN doctors d             ON d.id = e.doctor_id
+WHERE c.scheduled_date <= '2026-11-30'
+  AND c.status <> 'CANCELADO'
+GROUP BY d.id, d.first_name, d.last_name
+ORDER BY porcentaje_cumplimiento, medico_tratante;
