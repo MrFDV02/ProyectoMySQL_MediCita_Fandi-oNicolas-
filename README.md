@@ -348,7 +348,7 @@ También se ajustó la factura 8 como caso `PARCIAL`: `(8, '2026-09-29', 55000.0
 
 ## 13. Capturas
 
-Las siguientes capturas se obtienen desde el cliente de MySQL, sobre la base cargada con los nueve scripts. Se insertan aquí las imágenes al preparar la sustentación.
+Las siguientes capturas se obtienen desde el cliente de MySQL, sobre la base cargada con los nueve scripts. Las del programa de crónicos (trigger y evento) ya están insertadas en la sección 15; las demás se preparan para la sustentación.
 
 | Captura | Comando o prueba que debe aparecer |
 |---|---|
@@ -369,7 +369,7 @@ Las siguientes capturas se obtienen desde el cliente de MySQL, sobre la base car
 - El modelo separa los hechos independientes (4FN), guarda el historial de afiliaciones y mantiene las tarifas con vigencia para que una factura antigua no cambie. Con el programa de crónicos pasó de 40 a 45 tablas.
 - Lo que una restricción de fila no puede proteger se resolvió con funciones, procedimientos, triggers y eventos; las transacciones evitan que queden facturas a medias.
 - Los roles aplican privilegio mínimo y la evidencia usa errores reales de MySQL (`1142`, `1143` y `1370`), no errores definidos por el usuario.
-- Los nueve scripts son reproducibles desde cero y dejan documentados los errores esperados. Falta insertar las capturas de la sección 13 para cerrar la sustentación.
+- Los nueve scripts son reproducibles desde cero y dejan documentados los errores esperados. El programa de crónicos incluye su diagrama lógico y las capturas del trigger y del evento (sección 15).
 
 ---
 
