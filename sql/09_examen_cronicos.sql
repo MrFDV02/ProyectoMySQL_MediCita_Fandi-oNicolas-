@@ -703,3 +703,81 @@ DELETE FROM program_alerts
 WHERE measurement_id IN (SELECT id FROM control_measurements WHERE control_id = @v_control_prueba);
 DELETE FROM control_measurements WHERE control_id = @v_control_prueba;
 DELETE FROM program_controls WHERE id = @v_control_prueba;
+
+-- ------------------------------------------------------------
+-- evt_alertar_sin_control_diario
+-- Con la fecha de corte (2026-11-30, nunca CURDATE()/NOW()):
+-- 1) los controles PROGRAMADO con fecha anterior al corte pasan a INCUMPLIDO;
+-- 2) cada inscripción ACTIVA cuyos días sin control (fn_dias_sin_control) superan su
+--    intervalo recibe una alerta SIN_CONTROL, salvo que ya tenga una ABIERTA.
+-- ------------------------------------------------------------
+SET GLOBAL event_scheduler = ON;
+
+DROP EVENT IF EXISTS evt_alertar_sin_control_diario;
+
+DELIMITER $$
+CREATE EVENT evt_alertar_sin_control_diario
+ON SCHEDULE EVERY 1 DAY STARTS CURRENT_TIMESTAMP + INTERVAL 2 SECOND
+DO
+BEGIN
+    DECLARE v_corte DATE DEFAULT '2026-11-30';
+
+    UPDATE program_controls
+    SET status = 'INCUMPLIDO'
+    WHERE status = 'PROGRAMADO'
+      AND scheduled_date < v_corte;
+
+    INSERT INTO program_alerts (enrollment_id, alert_type, measurement_id, alert_date, detail)
+    SELECT x.id, 'SIN_CONTROL', NULL, TIMESTAMP(v_corte),
+           CONCAT('Lleva ', x.dias, ' días sin control; su intervalo es de ', x.interval_days, ' días')
+    FROM (SELECT e.id, e.interval_days, fn_dias_sin_control(e.id, v_corte) AS dias
+          FROM program_enrollments e
+          WHERE e.status = 'ACTIVA') x
+    WHERE x.dias > x.interval_days
+      AND NOT EXISTS (SELECT 1
+                      FROM program_alerts a
+                      WHERE a.enrollment_id = x.id
+                        AND a.alert_type = 'SIN_CONTROL'
+                        AND a.status = 'ABIERTA');
+END$$
+DELIMITER ;
+
+-- Antes de disparar el evento
+SELECT COUNT(*) INTO @v_alertas_antes FROM program_alerts WHERE alert_type = 'SIN_CONTROL';
+SELECT @v_alertas_antes AS alertas_sin_control_antes;   -- Esperado: 0
+SELECT COUNT(*) AS controles_programados_vencidos
+FROM program_controls
+WHERE status = 'PROGRAMADO' AND scheduled_date < '2026-11-30';   -- Esperado: 1
+
+-- Primer disparo
+SELECT SLEEP(4);
+
+-- Esperado: 2 alertas SIN_CONTROL ABIERTA (pacientes 1 y 4) y el control del 2026-11-20 en INCUMPLIDO
+SELECT a.id, CONCAT(p.first_name, ' ', p.last_name) AS paciente, e.program, a.alert_type, a.alert_date, a.status, a.detail
+FROM program_alerts a
+JOIN program_enrollments e ON e.id = a.enrollment_id
+JOIN patients p ON p.id = e.patient_id
+WHERE a.alert_type = 'SIN_CONTROL'
+ORDER BY a.id;
+
+SELECT COUNT(*) AS controles_programados_vencidos_despues
+FROM program_controls
+WHERE status = 'PROGRAMADO' AND scheduled_date < '2026-11-30';   -- Esperado: 0
+
+SELECT COUNT(*) INTO @v_alertas_despues FROM program_alerts WHERE alert_type = 'SIN_CONTROL';
+
+-- Segundo disparo: no debe duplicar
+ALTER EVENT evt_alertar_sin_control_diario
+ON SCHEDULE EVERY 1 DAY STARTS CURRENT_TIMESTAMP + INTERVAL 2 SECOND;
+SELECT SLEEP(4);
+
+-- Esperado: mismo número de alertas (2), duplicado = 0
+SELECT COUNT(*) AS alertas_sin_control_tras_segundo_disparo,
+       COUNT(*) - @v_alertas_despues AS duplicadas
+FROM program_alerts
+WHERE alert_type = 'SIN_CONTROL';
+
+-- Al final, apagar el evento
+ALTER EVENT evt_alertar_sin_control_diario DISABLE;
+SELECT event_name, status FROM information_schema.events
+WHERE event_schema = 'medicita_ips' AND event_name = 'evt_alertar_sin_control_diario';   -- Esperado: DISABLED
