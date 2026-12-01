@@ -209,3 +209,28 @@ FROM (
 JOIN program_enrollments e ON e.patient_id = a.patient_id AND e.program = a.program
 JOIN program_controls c    ON c.enrollment_id = e.id AND c.scheduled_date = a.fecha
 JOIN control_measurements cm ON cm.control_id = c.id AND cm.indicator = a.indicator;
+
+-- UPDATE con SELECT previo: el médico tratante pasa el intervalo de control del paciente 11 (DIABETES) de 30 a 60 días
+SELECT id, patient_id, program, interval_days
+FROM program_enrollments
+WHERE patient_id = 11 AND program = 'DIABETES';
+
+UPDATE program_enrollments
+SET interval_days = 60
+WHERE patient_id = 11 AND program = 'DIABETES';
+
+-- Comprobación del cambio
+SELECT id, patient_id, program, interval_days
+FROM program_enrollments
+WHERE patient_id = 11 AND program = 'DIABETES';
+
+-- Error provocado 1: inscribir dos veces al mismo paciente en el mismo programa (UNIQUE patient_id, program)
+-- ⚠️ ESPERADO: ERROR 1062 (23000) Duplicate entry '1-HIPERTENSION'
+INSERT INTO program_enrollments
+    (patient_id, program, doctor_id, enrollment_date, interval_days, status, discharge_date, discharge_reason)
+VALUES (1, 'HIPERTENSION', 1, '2026-11-30', 30, 'ACTIVA', NULL, NULL);
+
+-- Error provocado 2: meta con máximo menor que el mínimo (CHECK max_value > min_value)
+-- ⚠️ ESPERADO: ERROR 3819 (HY000) Check constraint violated
+INSERT INTO program_goals (program, indicator, min_value, max_value, unit)
+VALUES ('HIPERTENSION', 'HBA1C', 10, 5, '%');
