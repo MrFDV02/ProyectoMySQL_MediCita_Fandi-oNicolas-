@@ -83,3 +83,129 @@ CREATE TABLE program_alerts (
     FOREIGN KEY (enrollment_id) REFERENCES program_enrollments(id),
     FOREIGN KEY (measurement_id) REFERENCES control_measurements(id)
 );
+/* ============================================================
+   2. DML
+   ============================================================ */
+
+-- Las 10 metas aprobadas (un solo límite = el otro queda NULL)
+INSERT INTO program_goals (program, indicator, min_value, max_value, unit) VALUES
+('HIPERTENSION', 'PRESION_SISTOLICA',  NULL, 139,  'mmHg'),
+('HIPERTENSION', 'PRESION_DIASTOLICA', NULL, 89,   'mmHg'),
+('HIPERTENSION', 'IMC',                18.5, 24.9, 'kg/m²'),
+('HIPERTENSION', 'COLESTEROL_LDL',     NULL, 129,  'mg/dL'),
+('DIABETES',     'GLUCOSA_AYUNAS',     80,   130,  'mg/dL'),
+('DIABETES',     'HBA1C',              NULL, 6.9,  '%'),
+('DIABETES',     'PRESION_SISTOLICA',  NULL, 139,  'mmHg'),
+('DIABETES',     'PRESION_DIASTOLICA', NULL, 89,   'mmHg'),
+('DIABETES',     'IMC',                18.5, 24.9, 'kg/m²'),
+('DIABETES',     'COLESTEROL_LDL',     NULL, 99,   'mg/dL');
+
+-- Búsqueda activa: diagnósticos secundarios en atenciones que ya existen
+INSERT INTO attention_diagnoses (attention_id, diagnosis_id, is_primary) VALUES
+(13, (SELECT id FROM diagnoses WHERE cie10_code = 'E11'), FALSE),
+(15, (SELECT id FROM diagnoses WHERE cie10_code = 'E11'), FALSE),
+(22, (SELECT id FROM diagnoses WHERE cie10_code = 'E11'), FALSE),
+(6,  (SELECT id FROM diagnoses WHERE cie10_code = 'E11'), FALSE),
+(14, (SELECT id FROM diagnoses WHERE cie10_code = 'E11'), FALSE),
+(20, (SELECT id FROM diagnoses WHERE cie10_code = 'I10'), FALSE),
+(7,  (SELECT id FROM diagnoses WHERE cie10_code = 'I10'), FALSE);
+
+-- Inscripciones (10)
+INSERT INTO program_enrollments
+    (patient_id, program, doctor_id, enrollment_date, interval_days, status, discharge_date, discharge_reason) VALUES
+(1,  'HIPERTENSION', 1, '2026-09-21', 30, 'ACTIVA',   NULL,         NULL),
+(2,  'HIPERTENSION', 1, '2026-09-28', 30, 'ACTIVA',   NULL,         NULL),
+(14, 'HIPERTENSION', 4, '2026-11-03', 30, 'ACTIVA',   NULL,         NULL),
+(5,  'HIPERTENSION', 2, '2026-11-10', 60, 'EGRESADA', '2026-11-25', 'DECISION_PROPIA'),
+(7,  'HIPERTENSION', 3, '2026-11-02', 60, 'EGRESADA', '2026-11-20', 'TRASLADO'),
+(12, 'DIABETES',     9, '2026-11-09', 30, 'ACTIVA',   NULL,         NULL),
+(14, 'DIABETES',     4, '2026-11-03', 60, 'ACTIVA',   NULL,         NULL),
+(2,  'DIABETES',     1, '2026-11-16', 90, 'ACTIVA',   NULL,         NULL),
+(11, 'DIABETES',     6, '2026-11-12', 30, 'ACTIVA',   NULL,         NULL),
+(4,  'DIABETES',     3, '2026-10-16', 30, 'ACTIVA',   NULL,         NULL);
+
+-- Controles (18): 4 estados, 7 PROGRAMADO (6 en diciembre y 1 vencido al corte), 1 MEDICINA enlazado a la atención 12
+INSERT INTO program_controls (enrollment_id, scheduled_date, control_type, status, performed_at, attention_id, notes) VALUES
+((SELECT id FROM program_enrollments WHERE patient_id = 1  AND program = 'HIPERTENSION'), '2026-10-05', 'ENFERMERIA', 'REALIZADO',  '2026-10-05 08:30:00', NULL, 'Control de ingreso'),
+((SELECT id FROM program_enrollments WHERE patient_id = 1  AND program = 'HIPERTENSION'), '2026-11-04', 'ENFERMERIA', 'INCUMPLIDO', NULL, NULL, 'No asistió'),
+((SELECT id FROM program_enrollments WHERE patient_id = 1  AND program = 'HIPERTENSION'), '2026-12-07', 'MEDICINA',   'PROGRAMADO', NULL, NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 2  AND program = 'HIPERTENSION'), '2026-10-28', 'ENFERMERIA', 'REALIZADO',  '2026-10-28 09:00:00', NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 2  AND program = 'HIPERTENSION'), '2026-11-12', 'ENFERMERIA', 'REALIZADO',  '2026-11-12 09:15:00', NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 2  AND program = 'HIPERTENSION'), '2026-12-10', 'ENFERMERIA', 'PROGRAMADO', NULL, NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 14 AND program = 'HIPERTENSION'), '2026-11-26', 'ENFERMERIA', 'REALIZADO',  '2026-11-26 10:00:00', NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 14 AND program = 'HIPERTENSION'), '2026-12-15', 'ENFERMERIA', 'PROGRAMADO', NULL, NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 5  AND program = 'HIPERTENSION'), '2026-11-17', 'ENFERMERIA', 'REALIZADO',  '2026-11-17 11:00:00', NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 7  AND program = 'HIPERTENSION'), '2026-11-09', 'ENFERMERIA', 'REALIZADO',  '2026-11-09 08:45:00', NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 12 AND program = 'DIABETES'),     '2026-11-11', 'MEDICINA',   'REALIZADO',  '2026-11-11 08:30:00', 12,   'Control enlazado a la atención'),
+((SELECT id FROM program_enrollments WHERE patient_id = 12 AND program = 'DIABETES'),     '2026-11-23', 'ENFERMERIA', 'CANCELADO',  NULL, NULL, 'Cancelado por el paciente'),
+((SELECT id FROM program_enrollments WHERE patient_id = 12 AND program = 'DIABETES'),     '2026-12-11', 'ENFERMERIA', 'PROGRAMADO', NULL, NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 14 AND program = 'DIABETES'),     '2026-11-24', 'ENFERMERIA', 'REALIZADO',  '2026-11-24 09:30:00', NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 14 AND program = 'DIABETES'),     '2026-12-22', 'MEDICINA',   'PROGRAMADO', NULL, NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 11 AND program = 'DIABETES'),     '2026-12-12', 'ENFERMERIA', 'PROGRAMADO', NULL, NULL, NULL),
+((SELECT id FROM program_enrollments WHERE patient_id = 4  AND program = 'DIABETES'),     '2026-11-15', 'ENFERMERIA', 'INCUMPLIDO', NULL, NULL, 'No asistió'),
+((SELECT id FROM program_enrollments WHERE patient_id = 4  AND program = 'DIABETES'),     '2026-11-20', 'ENFERMERIA', 'PROGRAMADO', NULL, NULL, NULL);
+
+-- Mediciones (20): dentro, fuera y en el límite de la meta; GLUCOSA_AYUNAS en HIPERTENSION no tiene meta
+INSERT INTO control_measurements (control_id, indicator, measured_value)
+SELECT c.id, m.indicator, m.val
+FROM (
+    SELECT 1 AS patient_id, 'HIPERTENSION' AS program, '2026-10-05' AS fecha, 'PRESION_SISTOLICA' AS indicator, 150 AS val
+    UNION ALL SELECT 1,  'HIPERTENSION', '2026-10-05', 'PRESION_DIASTOLICA', 88
+    UNION ALL SELECT 2,  'HIPERTENSION', '2026-10-28', 'PRESION_SISTOLICA',  148
+    UNION ALL SELECT 2,  'HIPERTENSION', '2026-10-28', 'COLESTEROL_LDL',     125
+    UNION ALL SELECT 2,  'HIPERTENSION', '2026-11-12', 'PRESION_SISTOLICA',  138
+    UNION ALL SELECT 2,  'HIPERTENSION', '2026-11-12', 'PRESION_DIASTOLICA', 92
+    UNION ALL SELECT 2,  'HIPERTENSION', '2026-11-12', 'IMC',                27.3
+    UNION ALL SELECT 14, 'HIPERTENSION', '2026-11-26', 'PRESION_SISTOLICA',  132
+    UNION ALL SELECT 14, 'HIPERTENSION', '2026-11-26', 'PRESION_DIASTOLICA', 85
+    UNION ALL SELECT 14, 'HIPERTENSION', '2026-11-26', 'COLESTEROL_LDL',     140
+    UNION ALL SELECT 14, 'HIPERTENSION', '2026-11-26', 'GLUCOSA_AYUNAS',     100
+    UNION ALL SELECT 5,  'HIPERTENSION', '2026-11-17', 'PRESION_SISTOLICA',  139
+    UNION ALL SELECT 5,  'HIPERTENSION', '2026-11-17', 'COLESTEROL_LDL',     129
+    UNION ALL SELECT 7,  'HIPERTENSION', '2026-11-09', 'PRESION_SISTOLICA',  156
+    UNION ALL SELECT 12, 'DIABETES',     '2026-11-11', 'GLUCOSA_AYUNAS',     142
+    UNION ALL SELECT 12, 'DIABETES',     '2026-11-11', 'HBA1C',              6.9
+    UNION ALL SELECT 12, 'DIABETES',     '2026-11-11', 'IMC',                27.4
+    UNION ALL SELECT 14, 'DIABETES',     '2026-11-24', 'GLUCOSA_AYUNAS',     118
+    UNION ALL SELECT 14, 'DIABETES',     '2026-11-24', 'HBA1C',              7.4
+    UNION ALL SELECT 14, 'DIABETES',     '2026-11-24', 'COLESTEROL_LDL',     99
+) m
+JOIN program_enrollments e ON e.patient_id = m.patient_id AND e.program = m.program
+JOIN program_controls c    ON c.enrollment_id = e.id AND c.scheduled_date = m.fecha;
+
+-- Alertas FUERA_DE_META (9), una por cada medición fuera de meta (el trigger aún no existe): 3 GESTIONADA
+INSERT INTO program_alerts (enrollment_id, alert_type, measurement_id, alert_date, detail, status, managed_date, notes)
+SELECT e.id, 'FUERA_DE_META', cm.id, c.performed_at, a.detail, 'GESTIONADA', a.managed_date, a.notes
+FROM (
+    SELECT 1 AS patient_id, 'HIPERTENSION' AS program, '2026-10-05' AS fecha, 'PRESION_SISTOLICA' AS indicator,
+           'Presión sistólica: 150 mmHg fuera de meta (máx 139 mmHg)' AS detail, '2026-10-07' AS managed_date,
+           'Paciente contactado, se ajusta tratamiento' AS notes
+    UNION ALL SELECT 2, 'HIPERTENSION', '2026-10-28', 'PRESION_SISTOLICA',
+           'Presión sistólica: 148 mmHg fuera de meta (máx 139 mmHg)', '2026-10-30', 'Se adelanta control médico'
+    UNION ALL SELECT 7, 'HIPERTENSION', '2026-11-09', 'PRESION_SISTOLICA',
+           'Presión sistólica: 156 mmHg fuera de meta (máx 139 mmHg)', '2026-11-12', 'Paciente contactado'
+) a
+JOIN program_enrollments e ON e.patient_id = a.patient_id AND e.program = a.program
+JOIN program_controls c    ON c.enrollment_id = e.id AND c.scheduled_date = a.fecha
+JOIN control_measurements cm ON cm.control_id = c.id AND cm.indicator = a.indicator;
+
+-- 6 alertas ABIERTA
+INSERT INTO program_alerts (enrollment_id, alert_type, measurement_id, alert_date, detail)
+SELECT e.id, 'FUERA_DE_META', cm.id, c.performed_at, a.detail
+FROM (
+    SELECT 2 AS patient_id, 'HIPERTENSION' AS program, '2026-11-12' AS fecha, 'PRESION_DIASTOLICA' AS indicator,
+           'Presión diastólica: 92 mmHg fuera de meta (máx 89 mmHg)' AS detail
+    UNION ALL SELECT 2,  'HIPERTENSION', '2026-11-12', 'IMC',
+           'IMC: 27.30 kg/m² fuera de meta (18.5 a 24.9 kg/m²)'
+    UNION ALL SELECT 14, 'HIPERTENSION', '2026-11-26', 'COLESTEROL_LDL',
+           'Colesterol LDL: 140 mg/dL fuera de meta (máx 129 mg/dL)'
+    UNION ALL SELECT 12, 'DIABETES',     '2026-11-11', 'GLUCOSA_AYUNAS',
+           'Glucosa en ayunas: 142 mg/dL fuera de meta (80 a 130 mg/dL)'
+    UNION ALL SELECT 12, 'DIABETES',     '2026-11-11', 'IMC',
+           'IMC: 27.40 kg/m² fuera de meta (18.5 a 24.9 kg/m²)'
+    UNION ALL SELECT 14, 'DIABETES',     '2026-11-24', 'HBA1C',
+           'HbA1c: 7.40 % fuera de meta (máx 6.9 %)'
+) a
+JOIN program_enrollments e ON e.patient_id = a.patient_id AND e.program = a.program
+JOIN program_controls c    ON c.enrollment_id = e.id AND c.scheduled_date = a.fecha
+JOIN control_measurements cm ON cm.control_id = c.id AND cm.indicator = a.indicator;
