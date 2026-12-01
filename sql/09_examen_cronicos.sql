@@ -301,3 +301,306 @@ WHERE c.scheduled_date <= '2026-11-30'
   AND c.status <> 'CANCELADO'
 GROUP BY d.id, d.first_name, d.last_name
 ORDER BY porcentaje_cumplimiento, medico_tratante;
+
+-- C4. ¿A quién falta inscribir?
+-- Negocio: pacientes con hipertensión (I10) o diabetes (E11) confirmada en alguna atención que nunca entraron al
+-- programa que les corresponde; una inscripción egresada cuenta como "ya inscrito". Si faltan los dos, sale dos veces.
+-- Técnica: CROSS JOIN con una tabla derivada programa-diagnóstico (da una fila por paciente y programa posible);
+-- EXISTS comprueba que el diagnóstico esté confirmado en alguna atención del paciente; NOT EXISTS comprueba que no
+-- haya inscripción en ese programa, sin mirar su estado. El ultimo_diagnostico sale de una subconsulta correlacionada
+-- con MAX sobre la fecha de la atención.
+SELECT p.document_number                      AS documento,
+       CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+       pr.program                             AS programa_sugerido,
+       (SELECT MAX(DATE(att.attention_datetime))
+        FROM attention_diagnoses ad
+        JOIN attentions att  ON att.id = ad.attention_id
+        JOIN appointments ap ON ap.id = att.appointment_id
+        JOIN diagnoses dg    ON dg.id = ad.diagnosis_id
+        WHERE ap.patient_id = p.id AND dg.cie10_code = pr.cie10_code) AS ultimo_diagnostico
+FROM patients p
+CROSS JOIN (SELECT 'HIPERTENSION' AS program, 'I10' AS cie10_code
+            UNION ALL
+            SELECT 'DIABETES', 'E11') pr
+WHERE EXISTS (SELECT 1
+              FROM attention_diagnoses ad
+              JOIN attentions att  ON att.id = ad.attention_id
+              JOIN appointments ap ON ap.id = att.appointment_id
+              JOIN diagnoses dg    ON dg.id = ad.diagnosis_id
+              WHERE ap.patient_id = p.id AND dg.cie10_code = pr.cie10_code)
+  AND NOT EXISTS (SELECT 1
+                  FROM program_enrollments e
+                  WHERE e.patient_id = p.id AND e.program = pr.program)
+ORDER BY paciente, programa_sugerido;
+
+-- C5. ¿Quién está atrasado?
+-- Negocio: inscripciones activas cuyos días sin control superan el intervalo fijado por el médico, contando desde el
+-- último control realizado hasta el corte (2026-11-30) o, si nunca ha tenido uno, desde la fecha de inscripción.
+-- Técnica: subconsulta en el FROM. La interna calcula por inscripción el último control realizado (LEFT JOIN a un
+-- MAX agrupado, ignorando lo posterior al corte) y los días con DATEDIFF y COALESCE; la externa filtra las que superan
+-- el intervalo y calcula el atraso, porque un alias no se puede usar en el WHERE de su propio nivel.
+SELECT x.paciente,
+       x.programa,
+       x.intervalo_dias,
+       x.ultimo_control,
+       x.dias_sin_control,
+       x.dias_sin_control - x.intervalo_dias AS dias_de_atraso
+FROM (SELECT CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+             e.program                              AS programa,
+             e.interval_days                        AS intervalo_dias,
+             lc.ultimo_control                      AS ultimo_control,
+             DATEDIFF('2026-11-30', COALESCE(lc.ultimo_control, e.enrollment_date)) AS dias_sin_control
+      FROM program_enrollments e
+      JOIN patients p ON p.id = e.patient_id
+      LEFT JOIN (SELECT enrollment_id, MAX(DATE(performed_at)) AS ultimo_control
+                 FROM program_controls
+                 WHERE status = 'REALIZADO' AND DATE(performed_at) <= '2026-11-30'
+                 GROUP BY enrollment_id) lc ON lc.enrollment_id = e.id
+      WHERE e.status = 'ACTIVA') x
+WHERE x.dias_sin_control > x.intervalo_dias
+ORDER BY dias_de_atraso DESC, x.paciente;
+
+-- C6 (bonificación). ¿Cuál es la última presión de cada hipertenso?
+-- Negocio: para cada inscrito activo en HIPERTENSION, la toma de sistólica más reciente hasta el corte, venga de un
+-- control del programa (PROGRAMA) o de los signos vitales de cualquier consulta (CONSULTA), y si está en meta.
+-- Técnica: CTE (tomas) que une con UNION ALL las dos fuentes en un mismo formato; segunda CTE (ultima) con
+-- ROW_NUMBER() particionado por inscripción y ordenado por fecha descendente para quedarse con la más reciente;
+-- JOIN a program_goals para la meta máxima y CASE para el estado (los límites cuentan como en meta).
+WITH tomas AS (
+    SELECT e.id AS enrollment_id, c.performed_at AS toma, 'PROGRAMA' AS origen, m.measured_value AS sistolica
+    FROM program_enrollments e
+    JOIN program_controls c        ON c.enrollment_id = e.id AND c.status = 'REALIZADO'
+    JOIN control_measurements m    ON m.control_id = c.id AND m.indicator = 'PRESION_SISTOLICA'
+    WHERE e.program = 'HIPERTENSION' AND e.status = 'ACTIVA'
+      AND c.performed_at < '2026-12-01'
+    UNION ALL
+    SELECT e.id, v.measured_at, 'CONSULTA', v.systolic
+    FROM program_enrollments e
+    JOIN appointments ap ON ap.patient_id = e.patient_id
+    JOIN attentions att  ON att.appointment_id = ap.id
+    JOIN vital_signs v   ON v.attention_id = att.id
+    WHERE e.program = 'HIPERTENSION' AND e.status = 'ACTIVA'
+      AND v.systolic IS NOT NULL
+      AND v.measured_at < '2026-12-01'
+),
+ultima AS (
+    SELECT t.*, ROW_NUMBER() OVER (PARTITION BY t.enrollment_id ORDER BY t.toma DESC, t.origen) AS rn
+    FROM tomas t
+)
+SELECT CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+       u.toma                                 AS ultima_toma,
+       u.origen                               AS origen,
+       u.sistolica                            AS sistolica,
+       g.max_value                            AS meta_maxima,
+       CASE WHEN (g.min_value IS NOT NULL AND u.sistolica < g.min_value)
+              OR (g.max_value IS NOT NULL AND u.sistolica > g.max_value)
+            THEN 'FUERA_DE_META' ELSE 'EN_META' END AS estado
+FROM ultima u
+JOIN program_enrollments e ON e.id = u.enrollment_id
+JOIN patients p            ON p.id = e.patient_id
+JOIN program_goals g       ON g.program = 'HIPERTENSION' AND g.indicator = 'PRESION_SISTOLICA'
+WHERE u.rn = 1
+ORDER BY (estado = 'FUERA_DE_META') DESC, u.sistolica DESC, paciente;
+
+/* ============================================================
+   4. DQL AVANZADO
+   ============================================================ */
+
+-- ------------------------------------------------------------
+-- fn_dias_sin_control(p_inscripcion, p_fecha)
+-- Días entre el último control REALIZADO de la inscripción (hasta p_fecha, ignorando los posteriores) y p_fecha;
+-- si no tiene controles realizados hasta esa fecha, cuenta desde la fecha de inscripción.
+-- Inscripción inexistente: NULL.
+-- Características: NOT DETERMINISTIC (el resultado cambia con los datos de las tablas aunque los parámetros sean
+-- los mismos) y READS SQL DATA (solo hace SELECT; no modifica nada). La justificación completa va en el README.
+-- ------------------------------------------------------------
+DROP FUNCTION IF EXISTS fn_dias_sin_control;
+
+DELIMITER $$
+CREATE FUNCTION fn_dias_sin_control(p_inscripcion BIGINT, p_fecha DATE)
+RETURNS INT
+NOT DETERMINISTIC
+READS SQL DATA
+BEGIN
+    DECLARE v_fecha_inscripcion DATE;
+    DECLARE v_ultimo_control DATE;
+
+    SELECT enrollment_date INTO v_fecha_inscripcion
+    FROM program_enrollments
+    WHERE id = p_inscripcion;
+
+    -- enrollment_date es NOT NULL: si sigue en NULL, la inscripción no existe
+    IF v_fecha_inscripcion IS NULL THEN
+        RETURN NULL;
+    END IF;
+
+    SELECT MAX(DATE(performed_at)) INTO v_ultimo_control
+    FROM program_controls
+    WHERE enrollment_id = p_inscripcion
+      AND status = 'REALIZADO'
+      AND DATE(performed_at) <= p_fecha;
+
+    RETURN DATEDIFF(p_fecha, COALESCE(v_ultimo_control, v_fecha_inscripcion));
+END$$
+DELIMITER ;
+
+-- Pruebas (fecha de corte 2026-11-30)
+-- Atrasado: paciente 1 en HIPERTENSION, último control realizado el 2026-10-05
+-- Esperado: 56
+SELECT fn_dias_sin_control((SELECT id FROM program_enrollments WHERE patient_id = 1 AND program = 'HIPERTENSION'),
+                           '2026-11-30') AS atrasado_56;
+
+-- Nunca ha tenido controles realizados: paciente 4 en DIABETES, inscrito el 2026-10-16
+-- Esperado: 45
+SELECT fn_dias_sin_control((SELECT id FROM program_enrollments WHERE patient_id = 4 AND program = 'DIABETES'),
+                           '2026-11-30') AS sin_controles_45;
+
+-- Al día: paciente 2 en HIPERTENSION, último control realizado el 2026-11-12
+-- Esperado: 18
+SELECT fn_dias_sin_control((SELECT id FROM program_enrollments WHERE patient_id = 2 AND program = 'HIPERTENSION'),
+                           '2026-11-30') AS al_dia_18;
+
+-- Fecha anterior a su último control: el control del 2026-11-12 no cuenta, el último hasta el 2026-11-01 es el del 2026-10-28
+-- Esperado: 4
+SELECT fn_dias_sin_control((SELECT id FROM program_enrollments WHERE patient_id = 2 AND program = 'HIPERTENSION'),
+                           '2026-11-01') AS fecha_anterior_4;
+
+-- Inscripción inexistente
+-- Esperado: NULL
+SELECT fn_dias_sin_control(999999, '2026-11-30') AS inexistente_null;
+
+-- ------------------------------------------------------------
+-- sp_inscribir_paciente_cronico(p_paciente, p_programa, p_medico, p_fecha, p_intervalo_dias, OUT p_inscripcion_id)
+-- Inscribe al paciente y programa su primer control de ENFERMERIA para p_fecha + p_intervalo_dias, en una
+-- transacción: o quedan la inscripción y el control, o no queda nada.
+-- Validaciones (cada una con su mensaje): programa, intervalo, paciente, médico (existe y activo),
+-- diagnóstico confirmado en una atención de esa fecha o anterior, y que no esté ya inscrito en el programa.
+-- "Paciente activo": el modelo no tiene estado de paciente, así que activo = registrado (ver README).
+-- ------------------------------------------------------------
+DROP PROCEDURE IF EXISTS sp_inscribir_paciente_cronico;
+
+DELIMITER $$
+CREATE PROCEDURE sp_inscribir_paciente_cronico(
+    IN  p_paciente        BIGINT,
+    IN  p_programa        VARCHAR(20),
+    IN  p_medico          BIGINT,
+    IN  p_fecha           DATE,
+    IN  p_intervalo_dias  INT,
+    OUT p_inscripcion_id  BIGINT
+)
+BEGIN
+    DECLARE v_conteo INT DEFAULT 0;
+    DECLARE v_medico_activo BOOLEAN;
+    DECLARE v_cie10 VARCHAR(10);
+
+    -- Si algo falla (incluidos los SIGNAL), se deshace todo y se devuelve el mismo error
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        SET p_inscripcion_id = NULL;
+        RESIGNAL;
+    END;
+
+    SET p_inscripcion_id = NULL;
+
+    IF p_programa IS NULL OR p_programa NOT IN ('HIPERTENSION', 'DIABETES') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El programa no existe';
+    END IF;
+
+    IF p_intervalo_dias IS NULL OR p_intervalo_dias NOT IN (30, 60, 90) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El intervalo de control debe ser 30, 60 o 90 días';
+    END IF;
+
+    SELECT COUNT(*) INTO v_conteo FROM patients WHERE id = p_paciente;
+    IF v_conteo = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El paciente no existe';
+    END IF;
+
+    SELECT is_active INTO v_medico_activo FROM doctors WHERE id = p_medico;
+    IF v_medico_activo IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El médico no existe';
+    END IF;
+    IF v_medico_activo = FALSE THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El médico no está activo';
+    END IF;
+
+    SET v_cie10 = IF(p_programa = 'HIPERTENSION', 'I10', 'E11');
+    SELECT COUNT(*) INTO v_conteo
+    FROM attention_diagnoses ad
+    JOIN attentions att  ON att.id = ad.attention_id
+    JOIN appointments ap ON ap.id = att.appointment_id
+    JOIN diagnoses dg    ON dg.id = ad.diagnosis_id
+    WHERE ap.patient_id = p_paciente
+      AND dg.cie10_code = v_cie10
+      AND DATE(att.attention_datetime) <= p_fecha;
+    IF v_conteo = 0 THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'El paciente no tiene el diagnóstico del programa confirmado en una atención de esa fecha o anterior';
+    END IF;
+
+    SELECT COUNT(*) INTO v_conteo
+    FROM program_enrollments
+    WHERE patient_id = p_paciente AND program = p_programa;
+    IF v_conteo > 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El paciente ya está inscrito en ese programa';
+    END IF;
+
+    START TRANSACTION;
+
+    INSERT INTO program_enrollments (patient_id, program, doctor_id, enrollment_date, interval_days, status)
+    VALUES (p_paciente, p_programa, p_medico, p_fecha, p_intervalo_dias, 'ACTIVA');
+
+    SET p_inscripcion_id = LAST_INSERT_ID();
+
+    INSERT INTO program_controls (enrollment_id, scheduled_date, control_type, status)
+    VALUES (p_inscripcion_id, DATE_ADD(p_fecha, INTERVAL p_intervalo_dias DAY), 'ENFERMERIA', 'PROGRAMADO');
+
+    COMMIT;
+END$$
+DELIMITER ;
+
+-- Prueba exitosa: el paciente 9 tiene I10 confirmado (2026-10-05 y 2026-11-02) y no está inscrito en HIPERTENSION
+-- Esperado: inscripcion_id con un valor; inscripción del paciente 9, HIPERTENSION, médico 1, 2026-11-30, 60 días, ACTIVA;
+-- primer control ENFERMERIA PROGRAMADO el 2027-01-29 (2026-11-30 + 60 días)
+CALL sp_inscribir_paciente_cronico(9, 'HIPERTENSION', 1, '2026-11-30', 60, @v_inscripcion_id);
+SELECT @v_inscripcion_id AS inscripcion_id;
+SELECT id, patient_id, program, doctor_id, enrollment_date, interval_days, status
+FROM program_enrollments
+WHERE id = @v_inscripcion_id;
+SELECT enrollment_id, scheduled_date, control_type, status
+FROM program_controls
+WHERE enrollment_id = @v_inscripcion_id;
+
+-- Falla 1: programa que no existe
+-- ⚠️ ESPERADO: ERROR 1644 (45000) El programa no existe
+CALL sp_inscribir_paciente_cronico(1, 'ASMA', 1, '2026-11-30', 30, @v_id);
+
+-- Falla 2: intervalo que no es 30, 60 ni 90
+-- ⚠️ ESPERADO: ERROR 1644 (45000) El intervalo de control debe ser 30, 60 o 90 días
+CALL sp_inscribir_paciente_cronico(1, 'HIPERTENSION', 1, '2026-11-30', 45, @v_id);
+
+-- Falla 3: paciente que no existe
+-- ⚠️ ESPERADO: ERROR 1644 (45000) El paciente no existe
+CALL sp_inscribir_paciente_cronico(9999, 'HIPERTENSION', 1, '2026-11-30', 30, @v_id);
+
+-- Falla 4: médico que no existe
+-- ⚠️ ESPERADO: ERROR 1644 (45000) El médico no existe
+CALL sp_inscribir_paciente_cronico(1, 'DIABETES', 9999, '2026-11-30', 30, @v_id);
+
+-- Falla 5: médico inactivo (el 10)
+-- ⚠️ ESPERADO: ERROR 1644 (45000) El médico no está activo
+CALL sp_inscribir_paciente_cronico(1, 'DIABETES', 10, '2026-11-30', 30, @v_id);
+
+-- Falla 6: paciente sin el diagnóstico del programa (el 3 solo tiene J06 y N39)
+-- ⚠️ ESPERADO: ERROR 1644 (45000) El paciente no tiene el diagnóstico del programa confirmado en una atención de esa fecha o anterior
+CALL sp_inscribir_paciente_cronico(3, 'HIPERTENSION', 1, '2026-11-30', 30, @v_id);
+
+-- Falla 7: el diagnóstico E11 del paciente 9 se confirmó el 2026-11-02, después de la fecha de inscripción pedida
+-- ⚠️ ESPERADO: ERROR 1644 (45000) El paciente no tiene el diagnóstico del programa confirmado en una atención de esa fecha o anterior
+CALL sp_inscribir_paciente_cronico(9, 'DIABETES', 1, '2026-11-01', 30, @v_id);
+
+-- Falla 8: el paciente 1 ya está inscrito en HIPERTENSION
+-- ⚠️ ESPERADO: ERROR 1644 (45000) El paciente ya está inscrito en ese programa
+CALL sp_inscribir_paciente_cronico(1, 'HIPERTENSION', 1, '2026-11-30', 30, @v_id);
+
+-- No se prueba "paciente inactivo": patients no tiene estado, así que esa validación se reduce a que el paciente exista.
