@@ -1,10 +1,31 @@
-# MediCita IPS
+```text
+ __  __          _ _  ____ _ _          ___ ____  ____
+|  \/  | ___  __| (_)/ ___(_) |_ __ _  |_ _|  _ \/ ___|
+| |\/| |/ _ \/ _` | | |   | | __/ _` |  | || |_) \___ \
+| |  | |  __/ (_| | | |___| | || (_| |  | ||  __/ ___) |
+|_|  |_|\___|\__,_|_|\____|_|\__\__,_| |___|_|   |____/
 
-`MySQL 8.0` · `40 tablas` · `8 scripts` · `5 roles` · `MySQL II`
+   ~~~~~~~/\~~~~~~/\/\~~~~~~~~/\~~~~~~~/\/\~~~~~~~~  v2.0
+          \/      \/  \/      \/       \/  \/
+   Citas · Atenciones · Facturación · Programa de crónicos
+```
+
+# MediCita IPS 2.0
+
+`MySQL 8.0` · `45 tablas` · `9 scripts` · `6 roles` · `MySQL II`
 
 MediCita IPS es una institución prestadora de servicios de salud con cuatro sedes en el área metropolitana de Bucaramanga: Cabecera, Cañaveral, Girón Centro y Piedecuesta. Atiende consulta externa de medicina general y especialidades, toma muestras de laboratorio y factura a particulares y aseguradoras.
 
 La operación estaba en hojas de cálculo y formularios de Word: agendamiento por sede, atenciones escritas por el médico y facturación cruzada a mano. En octubre de 2026 aparecieron tres fallos: dos pacientes a la misma hora con el mismo médico, una fórmula con un principio activo al que la paciente era alérgica y una cartera que no cuadraba. Este proyecto construye la base de datos que reemplaza ese proceso. El diseño se contrastó con las entrevistas antes de crear cualquier tabla, porque el análisis preliminar traía reglas mal entendidas.
+
+La versión 2.0 agrega el **programa de crónicos** (hipertensión y diabetes): 5 tablas, una función, un procedimiento, un trigger, un evento y un rol nuevo. Está documentado en la sección 15.
+
+```text
+   [ PACIENTE ] ──► [ CITA ] ──► [ ATENCIÓN ] ──► [ FACTURA ] ──► [ ABONO ]
+                                      │
+                                      └──► [ PROGRAMA DE CRÓNICOS ]  ← novedad 2.0
+                                             inscripción → control → medición → alerta
+```
 
 ---
 
@@ -24,12 +45,13 @@ La operación estaba en hojas de cálculo y formularios de Word: agendamiento po
 12. [Errores esperados y verificación](#12-errores-esperados-y-verificación)
 13. [Capturas](#13-capturas)
 14. [Conclusiones](#14-conclusiones)
+15. [Programa de crónicos](#15-programa-de-crónicos)
 
 ---
 
 ## 1. Descripción del proyecto
 
-El modelo cubre cinco zonas del negocio:
+El modelo cubre cinco zonas del negocio y, desde la versión 2.0, una sexta para el programa de crónicos:
 
 | Zona | Contenido |
 |---|---|
@@ -38,6 +60,7 @@ El modelo cubre cinco zonas del negocio:
 | Zona 3 | Agenda, historial de estados, recordatorios y encuestas |
 | Zona 4 | Atenciones, signos vitales, diagnósticos, fórmulas y laboratorio |
 | Zona 5 | Servicios, tarifas, facturas, renglones, abonos y resumen de producción |
+| Zona 6 | Programa de crónicos: metas, inscripciones, controles, mediciones y alertas |
 
 Convenciones usadas en todo el proyecto:
 
@@ -57,9 +80,12 @@ Convenciones usadas en todo el proyecto:
 ```text
 ProyectoMySQL_MediCita_FandiñoNicolas/
 ├── README.md
+├── capturas/
+│   ├── 09_trigger.png           # evidencia del trigger de crónicos
+│   └── 09_evento.png            # evidencia del evento de crónicos
 ├── diagramas/
 │   ├── 00_diagrama_er.jpg       # diagrama E-R hecho a mano
-│   └── 00_diagrama_logico.png   # diagrama lógico por ingeniería inversa
+│   └── 00_diagrama_logico.png   # diagrama lógico por ingeniería inversa (45 tablas)
 └── sql/
     ├── 01_ddl.sql
     ├── 02_dml.sql
@@ -68,7 +94,8 @@ ProyectoMySQL_MediCita_FandiñoNicolas/
     ├── 05_procedimientos.sql
     ├── 06_triggers.sql
     ├── 07_eventos.sql
-    └── 08_dcl.sql
+    ├── 08_dcl.sql
+    └── 09_examen_cronicos.sql   # programa de crónicos (DDL, DML, DQL, objetos y DCL)
 ```
 
 ---
@@ -90,6 +117,7 @@ Ejecutar los scripts de `sql/` en este orden, desde una base sin datos previos:
 6. `06_triggers.sql`
 7. `07_eventos.sql`
 8. `08_dcl.sql`
+9. `09_examen_cronicos.sql`
 
 Desde la carpeta `sql/`:
 
@@ -102,9 +130,10 @@ mysql --force -u root -p < 05_procedimientos.sql
 mysql --force -u root -p < 06_triggers.sql
 mysql -u root -p < 07_eventos.sql
 mysql --force -u root -p < 08_dcl.sql
+mysql --force -u root -p < 09_examen_cronicos.sql
 ```
 
-Los scripts `02`, `04`, `05`, `06` y `08` contienen errores provocados, por eso se ejecutan con `--force` para que el script continúe después de cada error esperado. `04_funciones.sql` va antes que `05_procedimientos.sql` porque los procedimientos llaman a las funciones; `05_procedimientos.sql` va antes que `06_triggers.sql` porque las pruebas de triggers usan esos procedimientos.
+Los scripts `02`, `04`, `05`, `06`, `08` y `09` contienen errores provocados, por eso se ejecutan con `--force` para que el script continúe después de cada error esperado. `04_funciones.sql` va antes que `05_procedimientos.sql` porque los procedimientos llaman a las funciones; `05_procedimientos.sql` va antes que `06_triggers.sql` porque las pruebas de triggers usan esos procedimientos. `09_examen_cronicos.sql` va al final porque usa las tablas `patients`, `doctors` y `attentions` y los datos de los scripts anteriores.
 
 Si ejecutas desde otra carpeta, usa la ruta completa al script. Ejemplo:
 
@@ -161,6 +190,8 @@ La clave natural de `invoice_items` es `(invoice_id, service_id)`. La cantidad y
 
 `appointments` guarda `office_id`, pero no guarda el nombre de la sede. La cadena sería `office_id → branch_id → branches.name`: almacenar `branch_name` en la cita sería una dependencia transitiva y obligaría a actualizar muchas filas si cambia el nombre. Lo mismo pasa con `affiliations`: guarda `insurer_id`, nunca `insurer_name`, porque el nombre está en `insurers`.
 
+El programa de crónicos sigue el mismo criterio: "fuera de meta" no se guarda como columna en `control_measurements`, porque se deduce comparando `measured_value` con `program_goals`. Guardarlo sería una dependencia transitiva que quedaría desactualizada si el comité cambia una meta.
+
 ### 4FN: hechos independientes
 
 La doctora Marcela explicó que el doctor Pabón es pediatra y dermatólogo, atiende en Cabecera y en Girón, y puede atender cualquiera de sus especialidades en cualquiera de sus sedes. Especialidades y sedes son hechos independientes: si se guardaran en una sola tabla `(médico, especialidad, sede)`, habría que repetir combinaciones y cualquier cambio obligaría a tocar varias filas; con tres especialidades y cuatro sedes se generarían doce filas aunque no todas se usen. Se descompuso en `doctor_specialties` y `doctor_branches`. La combinación concreta se decide al agendar, con la validación de `sp_agendar_cita`.
@@ -171,10 +202,10 @@ La doctora Marcela explicó que el doctor Pabón es pediatra y dermatólogo, ati
 
 | Archivo | Descripción |
 |---|---|
-| `diagramas/00_diagrama_er.jpg` | Diagrama entidad-relación dibujado a mano, con entidades, atributos, PK, FK, cardinalidad y participación mínima. |
-| `diagramas/00_diagrama_logico.png` | Diagrama lógico obtenido por ingeniería inversa desde `01_ddl.sql`, con las 40 tablas, columnas y llaves foráneas. |
+| `diagramas/00_diagrama_er.jpg` | Diagrama entidad-relación dibujado a mano, con entidades, atributos, PK, FK, cardinalidad y participación mínima. Corresponde al modelo original de 40 tablas. |
+| `diagramas/00_diagrama_logico.png` | Diagrama lógico obtenido por ingeniería inversa con DBeaver sobre la base cargada, con las 45 tablas (las 40 originales más las 5 del programa de crónicos), columnas y llaves foráneas. |
 
-El diagrama lógico coincide con el DDL y con el diagrama a mano; no hubo cambios que explicar.
+El diagrama lógico coincide con el DDL. La diferencia con el diagrama a mano es que este último no incluye las 5 tablas del programa de crónicos: el módulo se agregó después y el diagrama lógico sí las muestra (ver sección 15).
 
 ---
 
@@ -195,6 +226,9 @@ Las reglas que comparan varias filas o dependen de otra tabla no se pueden resol
 | Una factura solo se anula con fecha y motivo, y sin abonos | `sp_anular_factura` (en `08_dcl.sql`) |
 | Los afiliados inactivos se detectan al corte | `evt_vencer_afiliaciones_diario` (E-3) |
 | Solo se encuesta a citas `ATENDIDA` | Sin objeto en la fase 5; queda documentada y controlada por los datos cargados en `02_dml.sql` |
+| Inscripción solo con diagnóstico confirmado y médico activo | `sp_inscribir_paciente_cronico` (P-6) |
+| Medición solo en controles realizados y alerta `FUERA_DE_META` | `trg_control_measurements_after_insert` (T-6) |
+| Controles vencidos y alertas `SIN_CONTROL` | `evt_alertar_sin_control_diario` (E-6) |
 
 ---
 
@@ -207,42 +241,46 @@ Las reglas que comparan varias filas o dependen de otra tabla no se pueden resol
 | F-3 `fn_tarifa_vigente(p_servicio, p_plan, p_fecha)` | `NOT DETERMINISTIC`, `READS SQL DATA` | Lee `rates`. Si cambian las tarifas, cambia el resultado con los mismos parámetros. Si no hay vigencia, lanza `SIGNAL SQLSTATE '45000'`. |
 | F-4 `fn_saldo_factura(p_factura)` | `NOT DETERMINISTIC`, `READS SQL DATA` | Lee `invoices` y `payments`; el saldo cambia con cada abono. Una factura `ANULADA` devuelve 0 y una inexistente lanza `SIGNAL`. |
 | F-5 `fn_medico_disponible(p_medico, p_inicio, p_duracion_min)` | `NOT DETERMINISTIC`, `READS SQL DATA` | Lee `doctor_schedules`, `doctor_absences` y `appointments`; el resultado depende del estado de la agenda. Devuelve 1 o 0. |
+| F-6 `fn_dias_sin_control(p_inscripcion, p_fecha)` | `NOT DETERMINISTIC`, `READS SQL DATA` | Lee `program_enrollments` y `program_controls`; con los mismos parámetros devuelve resultados distintos cuando cambian los controles. No modifica nada. |
 
-Todas llevan `DROP FUNCTION IF EXISTS` antes de crearse, `DELIMITER $$`, parámetros con `p_` y variables con `v_`. Las pruebas están al final de `04_funciones.sql`.
+Todas llevan `DROP FUNCTION IF EXISTS` antes de crearse, `DELIMITER $$`, parámetros con `p_` y variables con `v_`. Las pruebas de F-1 a F-5 están al final de `04_funciones.sql`; F-6 vive en `09_examen_cronicos.sql`.
 
 ---
 
 ## 9. Procedimientos, triggers y eventos
 
-| Tipo | Id | Objeto |
-|---|---|---|
-| Procedimiento | P-1 | `sp_registrar_paciente` |
-| Procedimiento | P-2 | `sp_cancelar_cita` |
-| Procedimiento | P-3 | `sp_agendar_cita` |
-| Procedimiento | P-4 | `sp_facturar_atencion` |
-| Procedimiento | P-5 | `sp_reporte_produccion` |
-| Trigger | T-1 | `trg_vital_signs_before_insert` |
-| Trigger | T-2 | `trg_invoices_before_delete` |
-| Trigger | T-3 | `trg_appointments_after_update` |
-| Trigger | T-4 | `trg_payments_after_insert` |
-| Trigger | T-5 | `trg_prescription_items_before_insert` |
-| Evento | E-1 | `evt_marcar_inasistencias_diario` |
-| Evento | E-2 | `evt_generar_recordatorios_diario` |
-| Evento | E-3 | `evt_vencer_afiliaciones_diario` |
-| Evento | E-4 | `evt_marcar_facturas_vencidas_diario` |
-| Evento | E-5 | `evt_resumen_produccion_mensual` |
+| Tipo | Id | Objeto | Script |
+|---|---|---|---|
+| Procedimiento | P-1 | `sp_registrar_paciente` | 05 |
+| Procedimiento | P-2 | `sp_cancelar_cita` | 05 |
+| Procedimiento | P-3 | `sp_agendar_cita` | 05 |
+| Procedimiento | P-4 | `sp_facturar_atencion` | 05 |
+| Procedimiento | P-5 | `sp_reporte_produccion` | 05 |
+| Procedimiento | P-6 | `sp_inscribir_paciente_cronico` | 09 |
+| Trigger | T-1 | `trg_vital_signs_before_insert` | 06 |
+| Trigger | T-2 | `trg_invoices_before_delete` | 06 |
+| Trigger | T-3 | `trg_appointments_after_update` | 06 |
+| Trigger | T-4 | `trg_payments_after_insert` | 06 |
+| Trigger | T-5 | `trg_prescription_items_before_insert` | 06 |
+| Trigger | T-6 | `trg_control_measurements_after_insert` | 09 |
+| Evento | E-1 | `evt_marcar_inasistencias_diario` | 07 |
+| Evento | E-2 | `evt_generar_recordatorios_diario` | 07 |
+| Evento | E-3 | `evt_vencer_afiliaciones_diario` | 07 |
+| Evento | E-4 | `evt_marcar_facturas_vencidas_diario` | 07 |
+| Evento | E-5 | `evt_resumen_produccion_mensual` | 07 |
+| Evento | E-6 | `evt_alertar_sin_control_diario` | 09 |
 
 Los procedimientos usan transacción con `COMMIT` y `EXIT HANDLER FOR SQLEXCEPTION` con `ROLLBACK` y `RESIGNAL`. P-2 bloquea la fila con `SELECT ... FOR UPDATE`, P-3 usa `fn_medico_disponible` y valida el consultorio, P-4 calcula el copago del plan vigente y P-5 usa un cursor sobre los médicos.
 
-Los triggers `BEFORE` validan antes de guardar (T-1, T-2 y T-5); los `AFTER` reaccionan a datos ya guardados (T-3 y T-4). Ningún trigger modifica la tabla que lo disparó, con lo que se evita el error 1442.
+Los triggers `BEFORE` validan antes de guardar (T-1, T-2 y T-5); los `AFTER` reaccionan a datos ya guardados (T-3, T-4 y T-6). Ningún trigger modifica la tabla que lo disparó, con lo que se evita el error 1442: T-6 escribe en `program_alerts`, no en `control_measurements`.
 
-Los eventos usan la fecha de corte fija `2026-11-30` en vez de `CURDATE()`, se programan para unos segundos después de crearse y se borran al final de cada prueba para que no sigan corriendo solos. `08_dcl.sql` agrega el procedimiento de apoyo `sp_anular_factura`.
+Los eventos usan la fecha de corte fija `2026-11-30` en vez de `CURDATE()`, se programan para unos segundos después de crearse y se dejan `DISABLED` al final de cada prueba para que no sigan corriendo solos. `08_dcl.sql` agrega el procedimiento de apoyo `sp_anular_factura`.
 
 ---
 
 ## 10. Roles y permisos
 
-Se crean cinco roles y un usuario de prueba por rol, con `SET DEFAULT ROLE`. Si cambia un permiso, se cambia en el rol y no en cada usuario. El principio aplicado es privilegio mínimo. Las contraseñas de práctica están en `08_dcl.sql`.
+Se crean seis roles y un usuario de prueba por rol, con `SET DEFAULT ROLE`. Si cambia un permiso, se cambia en el rol y no en cada usuario. El principio aplicado es privilegio mínimo. Las contraseñas de práctica están en `08_dcl.sql` y `09_examen_cronicos.sql`.
 
 | Rol | Puede | No puede |
 |---|---|---|
@@ -251,8 +289,9 @@ Se crean cinco roles y un usuario de prueba por rol, con `SET DEFAULT ROLE`. Si 
 | `rol_facturacion` | Ver solo `id`, `appointment_id` y `attention_datetime` de `attentions`; leer servicios, tarifas, planes, aseguradoras, afiliaciones, facturas, renglones y medios de pago; insertar abonos; ejecutar `sp_facturar_atencion` y `sp_anular_factura`. | Ver diagnósticos, fórmulas ni laboratorio; cambiar el estado de una factura directamente; borrar facturas. |
 | `rol_auditor` | Leer casi todo, pero de `patients` solo `id`, `first_name`, `last_name`, `birth_date`, `sex` y `city`; de teléfonos y contactos solo columnas no sensibles. | Ver documento, dirección, correo, teléfonos ni contactos; modificar cualquier dato. |
 | `rol_admin_bd` | `ALL PRIVILEGES` sobre `medicita_ips.*`. | Nada fuera de `medicita_ips`, por ejemplo `mysql.*`. |
+| `rol_enfermeria_cronicos` | Consultar las 5 tablas del programa; programar controles y actualizar solo `status`, `performed_at` y `notes`; registrar mediciones; actualizar alertas solo en `status`, `managed_date` y `notes`; ejecutar `sp_inscribir_paciente_cronico` y `fn_dias_sin_control`; ver nombres y teléfonos por permisos de columna. | Borrar cualquier dato; insertar en `program_enrollments` o `program_alerts`; cambiar metas; ver documento, dirección, correo ni facturación. |
 
-`08_dcl.sql` deja `SHOW GRANTS` de cada usuario, una acción permitida y una denegada por rol con el error real de MySQL (`1142` de tabla, `1143` de columna y `1370` de rutina), las pruebas de `sp_anular_factura` y al final el script de limpieza.
+`08_dcl.sql` deja `SHOW GRANTS` de cada usuario, una acción permitida y una denegada por rol con el error real de MySQL (`1142` de tabla, `1143` de columna y `1370` de rutina), las pruebas de `sp_anular_factura` y al final el script de limpieza. La sección 5 de `09_examen_cronicos.sql` hace lo mismo para `rol_enfermeria_cronicos`.
 
 ---
 
@@ -266,6 +305,8 @@ Las 30 consultas están numeradas de `Q1` a `Q30` en `03_dql.sql`, con un coment
 - Subconsultas (`Q21`–`Q30`): escalares, anidadas con `MAX`, `NOT EXISTS`, doble `EXISTS`, CTE correlacionadas, subconsultas en el `FROM` y `ROW_NUMBER() OVER (PARTITION BY)`.
 
 **Q8** está resuelta sobre una sola tabla (`rates`), sin `JOIN`, con `LIMIT` para el top 5 de tarifas vigentes al corte del plan `PARTICULAR` (`plan_id = 4`).
+
+Las consultas del programa de crónicos (incluida la de bonificación) están en la sección 3 de `09_examen_cronicos.sql`.
 
 Los datos cubren el mínimo de 10 filas por tabla, excepto las cuatro sedes y los catálogos fijos del negocio, y todas las consultas devuelven resultados.
 
@@ -282,6 +323,7 @@ Todos los scripts se ejecutaron en orden y los errores provocados coincidieron c
 | `05_procedimientos.sql` | `1644` × 10 |
 | `06_triggers.sql` | `1644` × 6 |
 | `08_dcl.sql` | `1644` × 4 |
+| `09_examen_cronicos.sql` | `1062`, `3819`, `1644` × 9 (11 errores en total: 8 del procedimiento y 1 del trigger) |
 
 La evidencia de permisos se obtuvo conectándose con cada usuario de prueba, no con `root` y no con errores `1644`:
 
@@ -293,6 +335,12 @@ La evidencia de permisos se obtuvo conectándose con cada usuario de prueba, no 
 | `usr_facturacion` | `UPDATE medicita_ips.invoices ...` | `1142` |
 | `usr_auditor` | `SELECT document_number FROM medicita_ips.patients` | `1143` |
 | `usr_admin_bd` | `SELECT COUNT(*) FROM mysql.user` | `1142` |
+| `enfermera_medicita` | `DELETE FROM program_alerts ...` | `1142` |
+| `enfermera_medicita` | `UPDATE program_goals ...` | `1142` |
+| `enfermera_medicita` | `INSERT INTO program_enrollments ...` | `1142` |
+| `enfermera_medicita` | `SELECT email FROM patients` | `1143` |
+| `enfermera_medicita` | `SELECT * FROM invoices` | `1142` |
+| `enfermera_medicita` | `CALL sp_facturar_atencion(...)` | `1370` |
 
 También se ajustó la factura 8 como caso `PARCIAL`: `(8, '2026-09-29', 55000.00, 5500.00, 49500.00, 'PARCIAL', NULL, NULL)`, con su abono de `5500.00`.
 
@@ -300,7 +348,7 @@ También se ajustó la factura 8 como caso `PARCIAL`: `(8, '2026-09-29', 55000.0
 
 ## 13. Capturas
 
-Las siguientes capturas se obtienen desde el cliente de MySQL, sobre la base cargada con los ocho scripts. Se insertan aquí las imágenes al preparar la sustentación.
+Las siguientes capturas se obtienen desde el cliente de MySQL, sobre la base cargada con los nueve scripts. Se insertan aquí las imágenes al preparar la sustentación.
 
 | Captura | Comando o prueba que debe aparecer |
 |---|---|
@@ -310,13 +358,140 @@ Las siguientes capturas se obtienen desde el cliente de MySQL, sobre la base car
 | Procedimiento | `CALL sp_reporte_produccion('2026-11-01', '2026-11-30');` |
 | Trigger | T-4: abonos de `20000.00` y `30000.00` a la factura 5, con el paso de `PENDIENTE` a `PARCIAL` y luego a `PAGADA`. |
 | Evento | E-1: citas `PROGRAMADA` o `CONFIRMADA` anteriores al corte pasan a `NO_ASISTIO`, con su historial. |
+| Trigger de crónicos | T-6: tres mediciones y una sola alerta `FUERA_DE_META` (ver sección 15). |
+| Evento de crónicos | E-6: dos alertas `SIN_CONTROL` y segundo disparo sin duplicar (ver sección 15). |
 
 ---
 
 ## 14. Conclusiones
 
 - De las 15 reglas del análisis preliminar, 9 se confirmaron y 6 estaban mal entendidas (RP-02, RP-03, RP-08, RP-10, RP-13 y RP-14). Se agregaron 9 reglas que faltaban: RP-16 a RP-24.
-- El modelo de 40 tablas separa los hechos independientes (4FN), guarda el historial de afiliaciones y mantiene las tarifas con vigencia para que una factura antigua no cambie.
+- El modelo separa los hechos independientes (4FN), guarda el historial de afiliaciones y mantiene las tarifas con vigencia para que una factura antigua no cambie. Con el programa de crónicos pasó de 40 a 45 tablas.
 - Lo que una restricción de fila no puede proteger se resolvió con funciones, procedimientos, triggers y eventos; las transacciones evitan que queden facturas a medias.
 - Los roles aplican privilegio mínimo y la evidencia usa errores reales de MySQL (`1142`, `1143` y `1370`), no errores definidos por el usuario.
-- Los ocho scripts son reproducibles desde cero y dejan documentados los errores esperados. Falta insertar las capturas de la sección 13 para cerrar la sustentación.
+- Los nueve scripts son reproducibles desde cero y dejan documentados los errores esperados. Falta insertar las capturas de la sección 13 para cerrar la sustentación.
+
+---
+
+## 15. Programa de crónicos
+
+```text
+        ╔══════════════════════════════════════════════╗
+        ║   PROGRAMA DE CRÓNICOS  ·  HTA  ·  DIABETES   ║
+        ╚══════════════════════════════════════════════╝
+             ♥ ~~~~/\~~~~/\/\~~~~/\~~~~/\/\~~~~ ♥
+```
+
+### Qué problema resuelve
+
+Los pacientes con hipertensión y diabetes solo aparecían en el sistema cuando se sentían mal. Este módulo los inscribe en un programa, les fija metas, programa sus controles periódicos, registra las mediciones y genera alertas cuando un valor sale de la meta o cuando el paciente lleva demasiado tiempo sin control.
+
+### Cómo ejecutarlo
+
+Después de correr `01` a `08` sobre la base recién creada:
+
+```bash
+sudo mysql --force < sql/09_examen_cronicos.sql
+```
+
+El archivo está organizado en 5 secciones: DDL, DML, DQL, DQL avanzado (funciones, procedimiento, trigger y evento) y DCL. Las sentencias que deben fallar llevan el comentario `-- ⚠️ ESPERADO: ERROR <código>`. Se ejecuta con `--force` para que continúe tras los errores provocados.
+
+### Flujo del programa
+
+```text
+ ┌───────────┐  sp_inscribir_paciente_cronico  ┌──────────────────────┐
+ │ patients  │ ───────────────────────────────►│ program_enrollments  │
+ │ doctors   │   (diagnóstico confirmado,      └──────────┬───────────┘
+ └───────────┘    médico activo)                          │ 1 a N
+                                                          ▼
+                                               ┌──────────────────────┐   attentions
+                                               │  program_controls    │◄── (opcional)
+                                               └──────────┬───────────┘
+                                                          │ 1 a N (solo si REALIZADO)
+                                                          ▼
+ ┌───────────────┐   compara con la meta       ┌──────────────────────┐
+ │ program_goals │ ───────────────────────────►│ control_measurements │
+ └───────────────┘                             └──────────┬───────────┘
+                                                          │ trg_control_measurements_after_insert
+                                                          ▼
+                                               ┌──────────────────────┐
+              evt_alertar_sin_control_diario ─►│    program_alerts    │
+                                               └──────────────────────┘
+```
+
+### Las 5 tablas nuevas y su relación con el modelo
+
+| Tabla | Qué guarda | FK |
+|---|---|---|
+| `program_goals` | Meta por programa e indicador | Ninguna (depende solo del programa y el indicador) |
+| `program_enrollments` | Inscripciones | `patients`, `doctors` (existentes) |
+| `program_controls` | Controles programados y su resultado | `program_enrollments`, `attentions` (existente) |
+| `control_measurements` | Mediciones de cada control | `program_controls` |
+| `program_alerts` | Alertas y su gestión | `program_enrollments`, `control_measurements` |
+
+Por 3FN, "fuera de meta" no se guarda como columna: se calcula comparando la medición con la meta.
+
+### Reglas protegidas por la estructura
+
+- RC-03: `UNIQUE (patient_id, program)` en las inscripciones.
+- RC-04: `CHECK (interval_days IN (30, 60, 90))`.
+- RC-05: `CHECK` de egreso con fecha y motivo, y fecha de egreso no anterior a la inscripción.
+- RC-06: `UNIQUE (program, indicator)` y dos `CHECK` (al menos un límite, y máximo mayor que mínimo).
+- RC-07: `CHECK ((status = 'REALIZADO') = (performed_at IS NOT NULL))`.
+- RC-08: `UNIQUE` en `attention_id` y `UNIQUE (enrollment_id, scheduled_date)`.
+- RC-09: `UNIQUE (control_id, indicator)` y `CHECK (measured_value > 0)`.
+- RC-12: `CHECK` que liga el tipo `FUERA_DE_META` con la medición y el estado `GESTIONADA` con la fecha de gestión.
+
+### Reglas resueltas con objetos
+
+| Regla | Objeto |
+|---|---|
+| RC-02 (diagnóstico confirmado a la fecha de inscripción) y RC-04 (médico activo) | `sp_inscribir_paciente_cronico` |
+| RC-09 (medición solo en control realizado) y RC-10 (alerta `FUERA_DE_META`) | `trg_control_measurements_after_insert` |
+| RC-11 (controles vencidos y alertas `SIN_CONTROL`) | `evt_alertar_sin_control_diario` |
+
+El trigger escribe en `program_alerts` y no en `control_measurements`, para evitar el error 1442. El modelo no tiene estado de paciente, así que "paciente activo" equivale a paciente registrado.
+
+### Características de `fn_dias_sin_control`
+
+- **NOT DETERMINISTIC**: con los mismos parámetros devuelve resultados distintos cuando cambian los controles de las tablas.
+- **READS SQL DATA**: solo hace `SELECT` sobre `program_enrollments` y `program_controls`; no modifica nada.
+
+### Rol `rol_enfermeria_cronicos`
+
+Usuario de prueba: `enfermera_medicita`@`localhost`.
+
+- Puede consultar las 5 tablas, programar controles y actualizar solo `status`, `performed_at` y `notes`, registrar mediciones, y gestionar alertas actualizando solo `status`, `managed_date` y `notes`.
+- Inscribe solo con `sp_inscribir_paciente_cronico` (sin `INSERT` sobre inscripciones) y puede usar `fn_dias_sin_control`.
+- Ve nombres de pacientes y médicos y teléfonos, por permisos de columna, sin documento, dirección ni correo.
+- No puede borrar nada, cambiar metas ni ver facturación.
+
+```text
+   enfermera_medicita ──► rol_enfermeria_cronicos
+        │
+        ├─ SELECT ......... 5 tablas del programa
+        ├─ INSERT ......... program_controls, control_measurements
+        ├─ UPDATE (cols) .. program_controls, program_alerts
+        ├─ EXECUTE ........ sp_inscribir_paciente_cronico, fn_dias_sin_control
+        └─ ✗ DELETE, metas, facturación, documento/dirección/correo
+```
+
+### Diagrama lógico
+
+Generado por ingeniería inversa con DBeaver, con las 5 tablas nuevas:
+
+![Diagrama lógico](diagramas/00_diagrama_logico.png)
+
+### Evidencia
+
+Trigger: medición fuera de meta que genera la alerta.
+
+![Trigger](capturas/09_trigger.png)
+
+Evento: alertas creadas y segundo disparo sin duplicar.
+
+![Evento](capturas/09_evento.png)
+
+```text
+   ~~~~~~/\~~~~~~/\/\~~~~~~~/\~~~~~~~/\/\~~~~~~  fin · MediCita IPS 2.0
+```
