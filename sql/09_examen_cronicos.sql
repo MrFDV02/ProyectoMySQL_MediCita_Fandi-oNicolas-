@@ -604,3 +604,102 @@ CALL sp_inscribir_paciente_cronico(9, 'DIABETES', 1, '2026-11-01', 30, @v_id);
 CALL sp_inscribir_paciente_cronico(1, 'HIPERTENSION', 1, '2026-11-30', 30, @v_id);
 
 -- No se prueba "paciente inactivo": patients no tiene estado, así que esa validación se reduce a que el paciente exista.
+
+-- ------------------------------------------------------------
+-- trg_control_measurements_after_insert
+-- Rechaza mediciones en controles no realizados y crea la alerta FUERA_DE_META
+-- cuando el valor sale de la meta del programa de la inscripción.
+-- Escribe en program_alerts (no en control_measurements), por el error 1442.
+-- Un indicador sin meta en el programa no genera alerta.
+-- ------------------------------------------------------------
+DROP TRIGGER IF EXISTS trg_control_measurements_after_insert;
+
+DELIMITER $$
+CREATE TRIGGER trg_control_measurements_after_insert
+AFTER INSERT ON control_measurements
+FOR EACH ROW
+BEGIN
+    DECLARE v_estado VARCHAR(20) DEFAULT NULL;
+    DECLARE v_inscripcion BIGINT DEFAULT NULL;
+    DECLARE v_fecha DATETIME DEFAULT NULL;
+    DECLARE v_programa VARCHAR(20) DEFAULT NULL;
+    DECLARE v_min DECIMAL(6,2) DEFAULT NULL;
+    DECLARE v_max DECIMAL(6,2) DEFAULT NULL;
+    DECLARE v_unidad VARCHAR(10) DEFAULT NULL;
+    DECLARE v_meta VARCHAR(80);
+
+    SELECT c.status, c.enrollment_id, c.performed_at, e.program
+    INTO v_estado, v_inscripcion, v_fecha, v_programa
+    FROM program_controls c
+    JOIN program_enrollments e ON e.id = c.enrollment_id
+    WHERE c.id = NEW.control_id;
+
+    IF v_estado <> 'REALIZADO' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'No se pueden registrar mediciones en un control que no está realizado';
+    END IF;
+
+    SELECT min_value, max_value, unit
+    INTO v_min, v_max, v_unidad
+    FROM program_goals
+    WHERE program = v_programa AND indicator = NEW.indicator;
+
+    -- unit es NOT NULL: si sigue en NULL, ese indicador no tiene meta en el programa
+    IF v_unidad IS NOT NULL
+       AND ((v_min IS NOT NULL AND NEW.measured_value < v_min)
+         OR (v_max IS NOT NULL AND NEW.measured_value > v_max)) THEN
+
+        SET v_meta = CASE
+            WHEN v_min IS NULL THEN CONCAT('máx ', v_max, ' ', v_unidad)
+            WHEN v_max IS NULL THEN CONCAT('mín ', v_min, ' ', v_unidad)
+            ELSE CONCAT(v_min, ' a ', v_max, ' ', v_unidad)
+        END;
+
+        INSERT INTO program_alerts (enrollment_id, alert_type, measurement_id, alert_date, detail)
+        VALUES (v_inscripcion, 'FUERA_DE_META', NEW.id, v_fecha,
+                CONCAT(NEW.indicator, ': ', NEW.measured_value, ' ', v_unidad,
+                       ' fuera de meta (', v_meta, ')'));
+    END IF;
+END$$
+DELIMITER ;
+
+-- Pruebas: control de prueba del paciente 1 en HIPERTENSION (se borra al final)
+INSERT INTO program_controls (enrollment_id, scheduled_date, control_type, status)
+VALUES ((SELECT id FROM program_enrollments WHERE patient_id = 1 AND program = 'HIPERTENSION'),
+        '2026-11-29', 'ENFERMERIA', 'PROGRAMADO');
+SET @v_control_prueba = LAST_INSERT_ID();
+
+-- Prueba 1: medición en un control PROGRAMADO, debe fallar
+-- ⚠️ ESPERADO: ERROR 1644 (45000) No se pueden registrar mediciones en un control que no está realizado
+INSERT INTO control_measurements (control_id, indicator, measured_value)
+VALUES (@v_control_prueba, 'PRESION_SISTOLICA', 150);
+
+-- El control pasa a realizado
+UPDATE program_controls
+SET status = 'REALIZADO', performed_at = '2026-11-29 09:00:00'
+WHERE id = @v_control_prueba;
+
+-- Prueba 2: fuera de meta (150 > 139), genera alerta ABIERTA con fecha 2026-11-29 09:00:00
+INSERT INTO control_measurements (control_id, indicator, measured_value)
+VALUES (@v_control_prueba, 'PRESION_SISTOLICA', 150);
+
+-- Prueba 3: en meta (80 <= 89), no genera alerta
+INSERT INTO control_measurements (control_id, indicator, measured_value)
+VALUES (@v_control_prueba, 'PRESION_DIASTOLICA', 80);
+
+-- Prueba 4: glucosa en HIPERTENSION no tiene meta, no genera alerta
+INSERT INTO control_measurements (control_id, indicator, measured_value)
+VALUES (@v_control_prueba, 'GLUCOSA_AYUNAS', 150);
+
+-- Esperado: 3 mediciones y una sola alerta (la de PRESION_SISTOLICA)
+SELECT m.indicator, m.measured_value, a.alert_type, a.alert_date, a.status, a.detail
+FROM control_measurements m
+LEFT JOIN program_alerts a ON a.measurement_id = m.id
+WHERE m.control_id = @v_control_prueba
+ORDER BY m.id;
+
+-- Limpieza de la prueba
+DELETE FROM program_alerts
+WHERE measurement_id IN (SELECT id FROM control_measurements WHERE control_id = @v_control_prueba);
+DELETE FROM control_measurements WHERE control_id = @v_control_prueba;
+DELETE FROM program_controls WHERE id = @v_control_prueba;
